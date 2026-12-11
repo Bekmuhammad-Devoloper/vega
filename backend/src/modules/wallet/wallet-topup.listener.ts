@@ -24,6 +24,11 @@ function money(n: number): string {
   return n.toLocaleString('ru-RU').replace(/,/g, ' ');
 }
 
+/** Telegram HTML parse_mode uchun matnni xavfsiz qiladi. */
+function esc(s: string): string {
+  return (s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 @Injectable()
 export class WalletTopupListener implements OnModuleInit {
   private readonly logger = new Logger(WalletTopupListener.name);
@@ -86,29 +91,37 @@ export class WalletTopupListener implements OnModuleInit {
       this.logger.warn(`Topup ${action} ${invoiceId}: ${errMsg}`);
     }
 
-    // Kanaldagi xabar captionini natija bilan belgilash
-    try {
-      const by = ctx?.from?.username
-        ? `@${ctx.from.username}`
-        : (ctx?.from?.first_name ?? '');
-      const cap = ctx?.callbackQuery?.message?.caption ?? '';
-      if (ok) {
-        // Muvaffaqiyat — yakuniy holat, tugmalarni olib tashlaymiz
-        const label = action === 'approve' ? '✅ TASDIQLANDI' : '❌ RAD ETILDI';
-        await ctx?.editMessageCaption?.({
-          caption: `${cap}\n\n<b>${label}</b>${by ? ` — ${by}` : ''}`,
+    // Kanaldagi xabar captionini natija bilan belgilash (HTML rejimida).
+    // Caption, xato matni va ism ESCAPE qilinadi: "Platforma balansi yetarli
+    // emas: 0 < 50 000" dagi `<` HTML'ni buzib, tahrirni jim yiqitardi.
+    const by = ctx?.from?.username
+      ? `@${ctx.from.username}`
+      : (ctx?.from?.first_name ?? '');
+    const byPart = by ? ` — ${esc(by)}` : '';
+    const cap = esc(
+      (ctx?.callbackQuery?.message?.caption ?? '').replace(/\n\n⚠️ [^\n]*$/, ''),
+    );
+    const logEditFail = (e: unknown) =>
+      this.logger.warn(`Topup ${invoiceId}: xabar tahrirlanmadi: ${(e as Error).message}`);
+    if (ok) {
+      // Muvaffaqiyat — yakuniy holat, tugmalarni olib tashlaymiz
+      const label = action === 'approve' ? '✅ TASDIQLANDI' : '❌ RAD ETILDI';
+      await ctx
+        ?.editMessageCaption?.({
+          caption: `${cap}\n\n<b>${label}</b>${byPart}`,
           parse_mode: 'HTML',
-        });
-        await ctx?.editMessageReplyMarkup?.();
-      } else {
-        // Xato (masalan platforma balansi yetmadi) — tugmalar qoladi, qayta urinsin
-        await ctx?.editMessageCaption?.({
-          caption: `${cap}\n\n⚠️ <b>${errMsg || 'Xatolik'}</b>`,
+        })
+        .catch(logEditFail);
+      // Alohida — caption tahriri yiqilsa ham tugmalar qolib ketmasin
+      await ctx?.editMessageReplyMarkup?.().catch(() => undefined);
+    } else {
+      // Xato (masalan platforma balansi yetmadi) — tugmalar qoladi, qayta urinsin
+      await ctx
+        ?.editMessageCaption?.({
+          caption: `${cap}\n\n⚠️ <b>${esc(errMsg || 'Xatolik')}</b>`,
           parse_mode: 'HTML',
-        });
-      }
-    } catch {
-      // muhim emas
+        })
+        .catch(logEditFail);
     }
   }
 }

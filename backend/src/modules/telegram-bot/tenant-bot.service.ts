@@ -640,7 +640,7 @@ export class TenantBotService implements OnModuleInit {
               : 'Telegram Premium';
         text =
           `✅ <b>${botHandle}</b> dan yangi ${kindEmoji} <b>${esc(review.label)}</b> olindi!\n\n` +
-          `👤 Xaridor: ${this.maskUsername(review.username)}\n` +
+          `👤 Xaridor: ${esc(this.maskUsername(review.username))}\n` +
           `💰 Narxi: <b>${price}</b>\n\n` +
           `✅ <b>${botHandle}</b> orqali <b>${kindWord}</b> — tez, arzon va ` +
           `ishonchli! 🔥\n\n` +
@@ -666,11 +666,27 @@ export class TenantBotService implements OnModuleInit {
       }
       keyboard.url('🚀 Bizning botimiz', buyUrl);
 
-      await bot.api.sendMessage(chatId, text, {
-        parse_mode: 'HTML',
-        reply_markup: keyboard,
-        link_preview_options: { is_disabled: true },
-      });
+      const send = (markup: InlineKeyboard) =>
+        bot.api.sendMessage(chatId, text, {
+          parse_mode: 'HTML',
+          reply_markup: markup,
+          link_preview_options: { is_disabled: true },
+        });
+      try {
+        await send(keyboard);
+      } catch (err) {
+        if (!buyerUrl) throw err;
+        // Xaridor tugmasini (ayniqsa username'siz xaridorning tg://user?id=…
+        // havolasini) Telegram rad etishi mumkin: xaridorning maxfiylik
+        // sozlamasi ruxsat bermasa yoki @Vega_uzbot uni umuman ko'rmagan
+        // bo'lsa (xaridor do'kon boti bilan yozishgan) — BUTTON_USER_*.
+        // Ilgari shu bitta tugma tufayli BUTUN e'lon jimgina yo'qolardi.
+        this.logger.warn(
+          `Sotuv e'loni xaridor tugmasi bilan ketmadi (tenant ${tenantId}): ` +
+            `${(err as Error).message} — tugmasiz qayta yuborilmoqda`,
+        );
+        await send(new InlineKeyboard().url('🚀 Bizning botimiz', buyUrl));
+      }
     } catch (err) {
       this.logger.warn(
         `Sotuv e'loni yuborilmadi (tenant ${tenantId}): ${(err as Error).message}`,
@@ -1057,29 +1073,49 @@ export class TenantBotService implements OnModuleInit {
       }
     }
 
-    try {
-      const by = ctx.from?.username
-        ? `@${ctx.from.username}`
-        : (ctx.from?.first_name ?? '');
-      const cap = ctx.callbackQuery?.message?.caption ?? '';
-      if (ok) {
-        const label =
-          action === 'approve' ? "✅ TO'LDIRISH TASDIQLANDI" : '❌ RAD ETILDI';
-        await ctx.editMessageCaption({
-          caption: `${cap}\n\n<b>${label}</b>${by ? ` — ${by}` : ''}`,
+    // Natija kanaldagi xabar captionida ko'rsatiladi (HTML rejimida).
+    // MUHIM: caption (Telegram uni oddiy matn qilib qaytaradi), xato matni va
+    // ism ESCAPE qilinishi shart. Ilgari "… 0 so'm < 50 000 so'm" dagi `<`
+    // HTML'ni buzardi, Telegram tahrirni rad etardi, xato esa jim yutilardi —
+    // egasi tugmani bosib, sababni ham, natijani ham ko'rmasdi.
+    const by = ctx.from?.username
+      ? `@${ctx.from.username}`
+      : (ctx.from?.first_name ?? '');
+    const byPart = by ? ` — ${this.escHtml(by)}` : '';
+    // Oldingi urinishdan qolgan "⚠️ …" qatorini olib tashlaymiz — qayta
+    // bosilganda ogohlantirishlar ustma-ust yig'ilib ketmasin.
+    const cap = this.escHtml(
+      (ctx.callbackQuery?.message?.caption ?? '').replace(/\n\n⚠️ [^\n]*$/, ''),
+    );
+    const logEditFail = (e: unknown) =>
+      this.logger.warn(`baltop ${topupId}: xabar tahrirlanmadi: ${(e as Error).message}`);
+    if (ok) {
+      const label =
+        action === 'approve' ? "✅ TO'LDIRISH TASDIQLANDI" : '❌ RAD ETILDI';
+      await ctx
+        .editMessageCaption({
+          caption: `${cap}\n\n<b>${label}</b>${byPart}`,
           parse_mode: 'HTML',
-        });
-        await ctx.editMessageReplyMarkup().catch(() => undefined);
-      } else {
-        // Hamyon yetmadi — tugmalar qoladi, hamyon to'ldirilgach qayta bosiladi
-        await ctx.editMessageCaption({
-          caption: `${cap}\n\n⚠️ <b>${errMsg || 'Xatolik'}</b>`,
+        })
+        .catch(logEditFail);
+      // Tugmalar ALOHIDA olib tashlanadi — caption tahriri yiqilsa ham
+      // yakunlangan so'rovda tugma qolib ketmasin.
+      await ctx.editMessageReplyMarkup().catch(() => undefined);
+    } else {
+      // Masalan hamyon yetmadi — tugmalar qoladi, hamyon to'ldirilgach qayta bosiladi
+      this.logger.warn(`baltop ${action} ${topupId}: ${errMsg}`);
+      await ctx
+        .editMessageCaption({
+          caption: `${cap}\n\n⚠️ <b>${this.escHtml(errMsg || 'Xatolik')}</b>`,
           parse_mode: 'HTML',
-        });
-      }
-    } catch {
-      // tahrirlash muhim emas
+        })
+        .catch(logEditFail);
     }
+  }
+
+  /** Telegram HTML parse_mode uchun matnni xavfsiz qiladi. */
+  private escHtml(s: string): string {
+    return (s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
   private async handlePaymentCallback(
